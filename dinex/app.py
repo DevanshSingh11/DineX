@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import ROOT, load_config
 from .db import make_engine, migrate
-from .gemini import AUDIO_LIMIT
+from .groq import AUDIO_LIMIT
 from .routes import guest, media, platform, restaurant
 from .security import Limits, password_hash
 
@@ -79,11 +79,14 @@ def create_app(cfg=None):
             and request.method not in {"GET", "HEAD", "OPTIONS"}
             and (
                 request.headers.get("X-DineX") != "1"
-                or request.headers.get("Origin") not in (None, cfg.public_url)
+                or request.headers.get("Origin")
+                not in (None, request.app.state.cfg.public_url)
             )
         ):
             return JSONResponse(
-                {"detail": "Use the configured DineX origin and request header."},
+                {
+                    "detail": f"Open DineX at {request.app.state.cfg.public_url} and retry from that page."
+                },
                 status_code=403,
             )
         response = await call_next(request)
@@ -131,7 +134,11 @@ def create_app(cfg=None):
         ("/platform", "workspace.html"),
         ("/restaurant", "workspace.html"),
         ("/kitchen", "workspace.html"),
-        ("/t/{slug}/{table_id}", "guest.html"),
+        ("/platform/workspace", "workspace.html"),
+        ("/restaurant/workspace", "workspace.html"),
+        ("/kitchen/workspace", "workspace.html"),
+        ("/table", "guest.html"),
+        ("/t/{slug}/{table_id:int}", "guest.html"),
     ]:
         app.add_api_route(
             path, page(filename), methods=["GET"], include_in_schema=False

@@ -114,11 +114,8 @@ class World:
         g = self.http()
         token = ok(
             g.post(
-                "/api/guest/enter/" + r.slug,
-                json={
-                    "table_id": stock.table,
-                    "credential": urlsplit(stock.url).fragment,
-                },
+                "/api/guest/enter",
+                json={"code": urlsplit(stock.url).fragment},
             )
         )
         g.headers["Authorization"] = "Bearer " + token["token"]

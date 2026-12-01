@@ -5,8 +5,9 @@ The app serves the UI and API from one origin. `GET /openapi.json` gives the ins
 ## Request conventions
 
 - Use JSON for structured requests and raw bytes for images or voice notes. Add `X-DineX: 1` to API mutations. Browser requests must originate at the configured public origin.
+- The kitchen display sends `X-DineX-Workspace: kitchen` on restaurant API requests to select its separate sign-in cookie. Restaurant and platform clients use their usual cookie. The server checks staff permissions for each action.
 - The platform and restaurant login endpoints set separate, path-scoped HttpOnly cookies. Keep the cookie for the corresponding API. Restaurant sign-in also requires a restaurant slug. The authenticated staff membership determines the tenant.
-- An authorized QR issue returns a guest URL. The frontend reads its table ID and fragment, posts them to the guest entry endpoint, then uses `Authorization: Bearer <visit-token>` for that visit. It removes the fragment from the address bar. Guests can read only their own visit's orders, bills and requests.
+- An authorized QR issue returns a guest URL. The guest URL is `/table#<code>`. The frontend posts `{"code": "<code>"}` to `/api/guest/enter`. The server looks up the random table nonce and verifies the signature against the active table and restaurant. The frontend then uses `Authorization: Bearer <visit-token>` for that visit. It replaces the address with `/table` and retains the visit for this tab. Previously printed `/t/{slug}/{table_id}` links exchange their original signed fragment through the legacy entry endpoint. Guests can read only their own visit's orders, bills and requests.
 - Monetary request and response fields are integer minor units. Basis-point fields use 100 for 1%. Timestamps in responses are UTC epoch seconds. The frontend formats them using the restaurant's IANA time zone.
 - Request models reject extra fields. Validation errors use `422`, authentication errors use `401`, permission denials use `403`, missing/foreign records use `404`, conflicting state uses `409`, oversized bodies use `413`, rate limiting uses `429`, and temporary writer contention uses `503`. Errors include a human-readable `detail` string.
 
@@ -59,9 +60,9 @@ Each guest state response includes orders, stage history, bill contents, payment
 
 `GET /api/restaurant/reports?start=2026-11-01&end=2026-11-18` uses inclusive local dates and supports up to 366 days per request. Responses separate gross order value, paid receipts, currently unpaid requested bills, cancelled orders, order counts, average order value, daily series, hourly/table activity, popular dishes, category value, payment methods and service types. The restaurant overview is a live summary using the current local day.
 
-`POST /api/guest/assistant` accepts `question` (up to 400 characters), optional `avoid` allergen IDs and a `confirmed` flag. The guest menu supplies the options and the plan’s guide capabilities. A natural-language allergy request returns the proposed IDs and `needs_confirmation`. Resubmit the same request with the checked IDs and `confirmed: true`. Responses contain catalog-backed items, a source mode, kitchen handoff and recipe information. An unresolved exclusion returns no items. Optional Gemini interpretation supplies a structured search, and the compatible provider remains available for ordinary searches.
+`POST /api/guest/assistant` accepts `question` (up to 400 characters), optional `avoid` allergen IDs and a `confirmed` flag. The guest menu supplies the options and the plan’s guide capabilities. A natural-language allergy request returns the proposed IDs and `needs_confirmation`. Resubmit the same request with the checked IDs and `confirmed: true`. For a follow-up, supply optional `context` with the previous answer’s ordered `item_ids` (up to 2,000) and its `limits` object. These IDs are rechecked against the current visit’s live menu, availability and active filters. The response includes `intent`, `limits`, and catalog-backed items, a source mode, kitchen handoff and recipe information. An unresolved exclusion returns no items. Groq can interpret a new question into a structured search. Menu facts and follow-up results come from the current restaurant catalog. The guest menu exposes boolean `guide.groq` and `guide.external` capability flags.
 
-`POST /api/guest/assistant/transcribe` accepts a voice note as raw audio with its MIME type, a valid visit token and the same origin header convention. It requires guide access and a configured Gemini key. A successful response contains an editable `transcript`. The server limits uploads to 4 MB and each client to eight requests per minute. A separate guest action sends a text question or an order.
+`POST /api/guest/assistant/transcribe` accepts a voice note as raw audio with its MIME type, a valid visit token and the same origin header convention. It requires guide access and a configured `GROQ_API_KEY`. The server sends the selected recording as a multipart file to Groq’s transcription endpoint. A successful response contains an editable `transcript` in the spoken language. The server limits uploads to 4 MB and each client to eight requests per minute. A separate guest action sends a text question or an order.
 
 The manual payment recorder implements the `PaymentRecorder` contract in `dinex/payments.py`. Online payment providers and recurring subscription billing need independent integration, verification and reconciliation. Current plan configuration enforces active table/staff limits and reports/guide access. The subscription label records administrative status.
 
@@ -139,7 +140,8 @@ The following inventory is generated from the release's FastAPI schema.
 
 | Method | Path | Request model | Query parameters |
 |---|---|---|---|
-| POST | `/api/guest/enter/{slug}` | Enter | — |
+| POST | `/api/guest/enter` | TablePass | Exchange a signed scan for a visit |
+| POST | `/api/guest/enter/{slug}` | Enter | Previously printed signed codes |
 | GET | `/api/guest/menu` | — | — |
 | POST | `/api/guest/orders` | OrderInput | — |
 | GET | `/api/guest/state` | — | — |

@@ -1,4 +1,5 @@
 export const root = document.getElementById("app");
+const kitchenWorkspace = location.pathname.split("/")[1] === "kitchen";
 export function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -13,13 +14,14 @@ export function h(tag, attrs = {}, ...children) {
       node.append(child);
   return node;
 }
-export const brand = () =>
+export const wordmark = () =>
+  h("span", { class: "wordmark" }, "Dine", h("span", { class: "brandx" }, "X"));
+export const brand = (homeLink = true) =>
   h(
-    "a",
-    { class: "brand", href: "/", "aria-label": "DineX home" },
+    homeLink ? "a" : "span",
+    homeLink ? { class: "brand", href: "/", "aria-label": "DineX home" } : { class: "brand" },
     h("span", { class: "brandmark", "aria-hidden": "true" }),
-    "Dine",
-    h("span", { class: "brandx" }, "X"),
+    wordmark(),
   );
 export const stack = (...nodes) => h("div", { class: "stack" }, nodes);
 export const actions = (...nodes) => h("div", { class: "actions" }, nodes);
@@ -69,6 +71,8 @@ export async function api(
   { method = "GET", data, token, bytes, contentType } = {},
 ) {
   const headers = { "X-DineX": "1" };
+  if (kitchenWorkspace && path.startsWith("restaurant/"))
+    headers["X-DineX-Workspace"] = "kitchen";
   if (token) headers.Authorization = "Bearer " + token;
   if (data !== undefined) headers["Content-Type"] = "application/json";
   if (bytes)

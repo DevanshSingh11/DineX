@@ -22,7 +22,7 @@ async function until(check, description) {
   }
   throw Error("Timed out waiting for " + description + ". " + errors.join(" "));
 }
-async function open(path, module, jarHere = jar) {
+async function open(path, module, jarHere = jar, storage = {}) {
   const url = new URL(path, origin);
   const html = await (await fetch(url)).text();
   const virtualConsole = new VirtualConsole();
@@ -36,6 +36,8 @@ async function open(path, module, jarHere = jar) {
   });
   const w = dom.window,
     doc = w.document;
+  for (const [key, value] of Object.entries(storage))
+    w.sessionStorage.setItem(key, value);
   pages.push(w);
   // jsdom supplies DOM behavior. Bridge its missing dialog, clone and Fetch APIs.
   w.HTMLDialogElement.prototype.showModal = function () {
@@ -132,10 +134,14 @@ try {
   await reg.button("Register restaurant");
   await reg.heading("Registration received");
   const plat = await open("/platform", "workspace");
-  await plat.heading("Welcome back.");
+  await plat.heading("Platform admin sign in");
   plat.fields({ email: "operator@example.test", password });
   await plat.button("Sign in");
   await plat.heading("Platform overview");
+  assert.equal(plat.w.location.pathname, "/platform/workspace");
+  const freshAdmin = await open("/platform", "workspace");
+  await freshAdmin.heading("Platform admin sign in");
+  freshAdmin.w.close();
   await plat.button("Review");
   await plat.heading("Acacia Kitchen");
   plat.fields({ status: "active" });
@@ -152,10 +158,19 @@ try {
   }
 
   const staff = await open("/restaurant", "workspace");
-  await staff.heading("Welcome back.");
+  await staff.heading("Restaurant sign in");
   staff.fields({ slug: "acacia", email: "owner@example.test", password });
   await staff.button("Sign in");
   await staff.heading("Service overview");
+  assert.equal(staff.w.location.pathname, "/restaurant/workspace");
+  const freshOwner = await open("/restaurant", "workspace");
+  await freshOwner.heading("Restaurant sign in");
+  freshOwner.w.close();
+  const bookmark = await open("/restaurant/workspace", "workspace");
+  await bookmark.heading("Restaurant sign in");
+  bookmark.w.close();
+  const sameTab = await open("/restaurant/workspace", "workspace", jar, Object.fromEntries(Object.entries(staff.w.sessionStorage)));
+  await sameTab.heading("Service overview");
   await staff.goto("onboarding");
   await staff.heading("Restaurant setup");
   staff.fields({ step: 2 });
@@ -172,6 +187,7 @@ try {
     price: "280.00",
     dietary: "vegetarian",
     ingredients: "Cauliflower, cumin",
+    recipe_status: "reviewed",
   });
   await staff.button("Add customization group");
   staff.fields({
@@ -220,13 +236,24 @@ try {
   await staff.button("Save changes");
   await staff.text("8 of 8 complete");
 
-  const guest = await open(url, "guest", new CookieJar());
+  assert.equal(new URL(url).pathname, "/table");
+  const scanPrompt = await open("/table", "guest", new CookieJar());
+  await scanPrompt.heading("Table access");
+  await scanPrompt.text("Scan the QR printed on your table");
+  let guest = await open(url, "guest", new CookieJar());
   await guest.heading("The menu");
+  assert.equal(guest.doc.querySelector(".guest-top .wordmark").textContent, "DineX");
+  assert.equal(guest.w.location.pathname, "/table");
+  assert.equal(guest.w.location.hash, "");
   await guest.button("Customize");
   await guest.heading("Cumin cauliflower");
   guest.doc.querySelector('dialog input[type="radio"]').click();
   guest.fields({ quantity: 2, note: "Sauce on side" });
   await guest.button("Add to cart");
+  const savedVisit = Object.fromEntries(Object.entries(guest.w.sessionStorage));
+  guest.w.close();
+  guest = await open("/table", "guest", new CookieJar(), savedVisit);
+  await guest.heading("The menu");
   await guest.button("Cart (2)");
   await guest.text("₹650.00");
   await guest.button("Place order");
@@ -235,16 +262,29 @@ try {
   await guest.button("Confirm bill request");
   await guest.text("Checkout requested — waiting for staff.");
   await guest.button("DineX AI");
+  guest.fields({ question: "i hace allergy from penuts" });
+  await guest.button("Find dishes");
+  await guest.text("Check your filters");
+  assert.equal(guest.doc.querySelector(".ai-selection").textContent, "Peanuts");
+  await guest.button("Use these allergy filters");
+  await guest.text("Cumin cauliflower");
+  await guest.button("Clear filters");
+  await guest.button("Dictate");
+  assert.equal(guest.doc.activeElement.name, "question");
   guest.fields({ question: "vegetarian dishes" });
   await guest.button("Find dishes");
   await guest.text("local menu guide");
+  await guest.button("What’s in the first one?");
+  await guest.text("Cumin cauliflower lists Cauliflower, cumin.");
+  await guest.button("New search");
+  assert.equal(guest.doc.querySelectorAll(".ai-dish").length, 0);
   await guest.button("Service");
   guest.fields({ kind: "water", note: "Two glasses" });
   await guest.button("Send request");
   await guest.text("Open");
 
-  const kitchen = await open("/kitchen", "workspace", new CookieJar());
-  await kitchen.heading("Welcome back.");
+  const kitchen = await open("/kitchen", "workspace");
+  await kitchen.heading("Kitchen sign in");
   kitchen.fields({ slug: "acacia", email: "cook@example.test", password });
   await kitchen.button("Sign in");
   await kitchen.heading("Kitchen display");
@@ -257,6 +297,8 @@ try {
   await staff.button("Resolve");
   await staff.goto("checkout");
   await staff.heading("Checkout / bill requests");
+  await staff.button("View bill");
+  await staff.heading("Bill #1");
   for (const action of [
     "Accept request",
     "Prepare bill",
@@ -264,15 +306,15 @@ try {
     "Record payment",
     "Complete checkout",
   ]) {
-    await staff.button("View bill");
-    await staff.heading("Bill #1");
+    const billDialog = staff.doc.querySelector("dialog[open]");
+    await until(() => [...billDialog.querySelectorAll("button")].some(b => b.textContent === action), "bill action " + action);
     if (action === "Prepare bill")
       staff.fields({ discount: "10.00", reason: "Courtesy" });
     if (action === "Record payment")
       staff.fields({ method: "cash", confirmed: true });
     await staff.button(action);
-    await staff.close();
   }
+  await staff.close();
   await guest.button("Orders & bill");
   await guest.text("Checkout completed. Thank you for visiting.");
   await staff.goto("reports");

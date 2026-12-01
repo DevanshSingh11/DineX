@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import secrets
@@ -86,6 +87,12 @@ def qr_signature(cfg, table):
     return hmac.new(cfg.secret.encode(), message, hashlib.sha256).hexdigest()
 
 
+def table_pass(cfg, table):
+    # The fragment contains a random lookup key and a proof bound to this installation and table.
+    packed = bytes.fromhex(table.qr_nonce + qr_signature(cfg, table))
+    return base64.urlsafe_b64encode(packed).decode("ascii")
+
+
 def audit(db, actor, action, obj, detail="", tenant=None):
     if isinstance(actor, Staff):
         tenant, who = actor.tenant, f"staff/{actor.id}"
@@ -125,10 +132,17 @@ class Limits:
                 self.buckets.popitem(last=False)
 
 
+def login_cookie(request, realm):
+    if realm == "restaurant" and request.headers.get("X-DineX-Workspace") == "kitchen":
+        return "dx_kitchen"
+    return "dx_" + realm
+
+
 def issue_login(request: Request, response: Response, db, user, realm):
     raw = secrets.token_urlsafe(36)
     db.execute(delete(Login).where(Login.expires < now()))
-    old = request.cookies.get("dx_" + realm)
+    cookie = login_cookie(request, realm)
+    old = request.cookies.get(cookie)
     if old:
         db.execute(delete(Login).where(Login.digest == digest(old)))
     fields = (
@@ -138,9 +152,8 @@ def issue_login(request: Request, response: Response, db, user, realm):
     )
     add(db, Login, digest=digest(raw), expires=now() + 43200, **fields)
     response.set_cookie(
-        "dx_" + realm,
+        cookie,
         raw,
-        max_age=43200,
         httponly=True,
         samesite="strict",
         secure=request.app.state.cfg.secure_cookies,
@@ -149,13 +162,14 @@ def issue_login(request: Request, response: Response, db, user, realm):
 
 
 def clear_login(request, response, db, realm):
-    raw = request.cookies.get("dx_" + realm, "")
+    cookie = login_cookie(request, realm)
+    raw = request.cookies.get(cookie, "")
     db.execute(delete(Login).where(Login.digest == digest(raw)))
-    response.delete_cookie("dx_" + realm, path="/api/" + realm)
+    response.delete_cookie(cookie, path="/api/" + realm)
 
 
 def identify(request, db, realm):
-    raw = request.cookies.get("dx_" + realm, "")
+    raw = request.cookies.get(login_cookie(request, realm), "")
     login = db.scalar(
         select(Login).where(Login.digest == digest(raw), Login.expires > now())
     )

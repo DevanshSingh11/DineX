@@ -2,6 +2,7 @@ import { createGuide } from "./guide.js";
 import {
   root,
   h,
+  brand,
   stack,
   actions,
   grid,
@@ -25,9 +26,8 @@ import {
   toast,
 } from "./ui.js";
 
-const [, , slug, tableId] = location.pathname.split("/");
-const sessionKey = "dinex.visit." + slug + "." + tableId;
-let token = sessionStorage.getItem(sessionKey) || "",
+const sessionKey = "dinex.current-visit";
+let token = "",
   catalog,
   state,
   cart = [],
@@ -37,13 +37,12 @@ let token = sessionStorage.getItem(sessionKey) || "",
   category = "all",
   view,
   nav,
-  cartDock,
   meta,
   storeKey = "",
   refreshing = false,
   guide,
   serviceDraft = "";
-const call = (p, opt = {}) => api("guest/" + p, { ...opt, token });
+const call = (p, opt = {}) => api("guest/" + p, { token, ...opt });
 const cash = (n) => money(n, catalog.restaurant.currency);
 function persist() {
   sessionStorage.setItem(storeKey, JSON.stringify({ cart, pending }));
@@ -95,6 +94,7 @@ function switchTo(next) {
   if (pane === "assistant") guide?.leave();
   pane = next;
   render();
+  view.focus({ preventScroll: true });
   document.documentElement.scrollTop = 0;
 }
 function ingredientLabels(ids) {
@@ -103,8 +103,28 @@ function ingredientLabels(ids) {
     .map((a) => a.name)
     .join(", ");
 }
+function canAdd(i) {
+  return (
+    i.available && catalog.can_order && !state.closed && !openBill() && !pending
+  );
+}
+function quickAdd(i) {
+  if (!canAdd(i)) return;
+  const line = cart.find(
+    (l) =>
+      l.item_id === i.id && !l.options.length && !l.note && l.quantity < 50,
+  );
+  if (line) line.quantity++;
+  else {
+    if (cart.length >= 50)
+      throw Error("Your cart has reached the limit of 50 lines.");
+    cart.push({ item_id: i.id, options: [], quantity: 1, note: "" });
+  }
+  persist();
+  drawNavigation();
+  toast(i.name + " added to your cart.");
+}
 function itemDialog(i, index = -1) {
-  allowEdit();
   const old = cart[index] || { options: [], quantity: 1, note: "" },
     groups = [];
   const choices = i.groups.map((g) => {
@@ -147,7 +167,7 @@ function itemDialog(i, index = -1) {
     required: true,
   });
   const cost = h("strong", { class: "item-cost" });
-  const contents = stack(
+  const recipe = stack(
     i.image && h("img", { class: "detail-img", src: i.image, alt: i.name }),
     i.description && h("p", {}, i.description),
     i.ingredients &&
@@ -166,6 +186,14 @@ function itemDialog(i, index = -1) {
               " · Possible traces: " +
               (ingredientLabels(i.may_contain) || "none recorded"),
       ),
+  );
+  if (!canAdd(i) && index < 0) {
+    modal(i.name, stack(recipe, h("strong", {}, cash(i.price))));
+    return;
+  }
+  allowEdit();
+  const contents = stack(
+    recipe,
     choices,
     qty,
     field("Kitchen instructions", "note", { value: old.note, maxlength: 220 }),
@@ -199,8 +227,12 @@ function itemDialog(i, index = -1) {
         quantity: Number(d.quantity),
         note: d.note,
       };
-      if (index < 0) cart.push(line);
-      else cart[index] = line;
+      if (index < 0) {
+        if (!canAdd(i)) throw Error("This dish is unavailable for new orders.");
+        if (cart.length >= 50)
+          throw Error("Your cart has reached the limit of 50 lines.");
+        cart.push(line);
+      } else cart[index] = line;
       persist();
       render();
       toast(index < 0 ? "Added to cart." : "Cart updated.");
@@ -212,33 +244,28 @@ function menuPage() {
   const r = catalog.restaurant;
   const find = field("Search the menu", "find", {
     type: "search",
-    placeholder: "Dish, ingredient or dietary preference",
+    placeholder: "Dish or ingredient",
     value: search,
   });
-  const cat = h("div", { class: "chips", "aria-label": "Menu categories" });
+  const cat = field("Course", "course", {
+    value: category,
+    choices: [
+      ["all", "All courses"],
+      ["featured", "Featured dishes"],
+      ...catalog.categories.map((c) => [String(c.id), c.name]),
+    ],
+  });
   const items = h("div", { class: "dish-grid" });
   const more = h("div", { class: "actions" });
+  const count = h("span", { class: "menu-count", role: "status" });
+  const courseName = h("h2", {});
   let visible = 12;
+  cat.onchange = () => {
+    category = cat.querySelector("select").value;
+    visible = 12;
+    draw();
+  };
   function draw() {
-    cat.replaceChildren(
-      ...[
-        ["all", "All dishes"],
-        ["featured", "Featured"],
-        ...catalog.categories.map((c) => [String(c.id), c.name]),
-      ].map(([id, name]) => {
-        const b = button(
-          name,
-          () => {
-            category = id;
-            visible = 12;
-            draw();
-          },
-          "chip" + (category === id ? " selected" : ""),
-        );
-        b.setAttribute("aria-pressed", String(category === id));
-        return b;
-      }),
-    );
     const q = search.trim().toLowerCase();
     const list = catalog.items
       .filter(
@@ -253,21 +280,29 @@ function menuPage() {
               .includes(q)),
       )
       .sort((a, b) => Number(b.featured) - Number(a.featured));
+    courseName.textContent =
+      category === "all"
+        ? "All dishes"
+        : category === "featured"
+          ? "Featured dishes"
+          : catalog.categories.find((c) => String(c.id) === category)?.name ||
+            "Dishes";
+    count.textContent = list.length + (list.length === 1 ? " dish" : " dishes");
     items.replaceChildren(
       ...(list.length
         ? list.slice(0, visible).map((i) => {
             const tags = [
-              i.featured && "Featured",
               i.dietary !== "unspecified" && human(i.dietary),
               i.minutes > 0 && i.minutes + " min",
+              i.featured && "House pick",
             ].filter(Boolean);
+            const custom = i.groups.length > 0;
             const add = button(
-              "Customize",
-              () => itemDialog(i),
-              "btn light small",
+              custom ? "Customize" : "Add",
+              () => (custom ? itemDialog(i) : quickAdd(i)),
+              "btn small dish-add",
             );
-            add.disabled =
-              !i.available || !catalog.can_order || !!openBill() || !!pending;
+            add.disabled = !canAdd(i);
             return h(
               "article",
               { class: "dish" + (i.image ? " with-photo" : "") },
@@ -276,14 +311,20 @@ function menuPage() {
               h(
                 "div",
                 { class: "dish-body" },
-                tags.length > 0 &&
-                  h("p", { class: "dish-tags" }, tags.join(" · ")),
-                h("h3", {}, i.name),
-                i.description && h("p", {}, i.description),
                 h(
                   "div",
-                  { class: "split" },
+                  { class: "dish-name-price" },
+                  h("h3", {}, i.name),
                   h("strong", {}, cash(i.price)),
+                ),
+                tags.length > 0 &&
+                  h("p", { class: "dish-tags" }, tags.join(" · ")),
+                i.description &&
+                  h("p", { class: "dish-description" }, i.description),
+                h(
+                  "div",
+                  { class: "dish-controls" },
+                  button("Details", () => itemDialog(i), "btn quiet small"),
                   i.available ? add : badge("unavailable"),
                 ),
               ),
@@ -313,15 +354,18 @@ function menuPage() {
   };
   draw();
   return stack(
-    r.cover &&
-      h("img", { class: "cover", alt: r.name + " restaurant", src: r.cover }),
     h(
-      "div",
-      { class: "section-head" },
-      h("p", { class: "eyebrow" }, r.cuisine || "Table menu"),
-      h("h1", {}, "The menu"),
-      r.description && h("p", {}, r.description),
-      r.hours && h("small", {}, "Hours · " + r.hours),
+      "header",
+      { class: "menu-mast" + (r.cover ? " has-cover" : "") },
+      h(
+        "div",
+        { class: "menu-mast-copy" },
+        r.cuisine && h("p", { class: "eyebrow" }, r.cuisine),
+        h("h1", {}, "The menu"),
+        r.description && h("p", { class: "menu-description" }, r.description),
+        r.hours && h("small", {}, "Hours · " + r.hours),
+      ),
+      r.cover && h("img", { alt: "", src: r.cover }),
     ),
     !catalog.can_order &&
       h(
@@ -339,12 +383,16 @@ function menuPage() {
           "div",
           {},
           h("strong", {}, "DineX AI"),
-          h("p", {}, "Tell me what you’d like, or what you need to avoid."),
+          h(
+            "p",
+            {},
+            "Find a dish by ingredient, budget or dietary preference.",
+          ),
         ),
         button("Ask DineX AI", () => switchTo("assistant"), "btn"),
       ),
-    find,
-    cat,
+    h("div", { class: "menu-tools" }, find, cat),
+    h("div", { class: "menu-list-head" }, courseName, count),
     items,
     more,
   );
@@ -556,8 +604,8 @@ function servicePage() {
   };
   return stack(
     title("Table service", catalog.table.name),
-    state.closed
-      ? empty("This visit is closed. Scan the table code for a new visit.")
+    state.closed || !catalog.can_order
+      ? empty("Scan the current code on your table to request service.")
       : section(
           "Request assistance",
           form(
@@ -586,8 +634,7 @@ function servicePage() {
     ),
   );
 }
-function render() {
-  if (!catalog || !state) return;
+function drawNavigation() {
   nav.replaceChildren(
     ...[
       ["menu", "Menu"],
@@ -601,10 +648,16 @@ function render() {
         () => switchTo(k),
         "chip" + (pane === k ? " selected" : ""),
       );
+      b.dataset.pane = k;
+      b.setAttribute("aria-label", v);
       if (pane === k) b.setAttribute("aria-current", "page");
       return b;
     }),
   );
+}
+function render() {
+  if (!catalog || !state) return;
+  drawNavigation();
   view.replaceChildren(
     {
       menu: menuPage,
@@ -614,22 +667,6 @@ function render() {
       assistant: () => guide.pane(),
     }[pane](),
   );
-  const quantity = cart.reduce((n, line) => n + line.quantity, 0);
-  cartDock.replaceChildren();
-  if (quantity && pane !== "cart") {
-    cartDock.append(
-      button(
-        "View cart · " +
-          quantity +
-          " item" +
-          (quantity === 1 ? "" : "s") +
-          " · " +
-          cash(billEstimate().total),
-        () => switchTo("cart"),
-        "btn guest-cart-button",
-      ),
-    );
-  }
 }
 async function refreshState() {
   const previous = state;
@@ -645,19 +682,43 @@ async function refreshState() {
 async function start() {
   try {
     const code = location.hash.slice(1);
+    const legacy = /^\/t\/([^/]+)\/(\d+)$/.exec(location.pathname);
+    const canonical = location.pathname === "/table";
+    if ((!canonical && !legacy) || (legacy && !code))
+      throw Error("Scan the QR printed on your table to open its menu.");
     if (code) {
-      const response = await call("enter/" + encodeURIComponent(slug), {
-        method: "POST",
-        data: { table_id: Number(tableId), credential: code },
-      });
+      const legacyKey = legacy && "dinex.visit." + legacy[1] + "." + legacy[2];
+      const previous =
+        (legacyKey && sessionStorage.getItem(legacyKey)) ||
+        sessionStorage.getItem(sessionKey) ||
+        "";
+      let response;
+      try {
+        response = await call(legacy ? "enter/" + legacy[1] : "enter", {
+          method: "POST",
+          token: previous,
+          data: legacy
+            ? { table_id: Number(legacy[2]), credential: code }
+            : { code },
+        });
+      } catch (error) {
+        if ([404, 422].includes(error.status)) {
+          sessionStorage.removeItem(sessionKey);
+          throw Error(
+            "This QR could not be verified. Ask staff for the current table code.",
+          );
+        }
+        throw error;
+      }
       token = response.token;
       sessionStorage.setItem(sessionKey, token);
-      history.replaceState(null, "", location.pathname);
+      if (legacyKey) sessionStorage.removeItem(legacyKey);
+      history.replaceState(null, "", "/table");
+    } else {
+      token = sessionStorage.getItem(sessionKey) || "";
+      if (!token)
+        throw Error("Scan the QR printed on your table to open its menu.");
     }
-    if (!token)
-      throw Error(
-        "Scan the QR code on your table to open the restaurant menu.",
-      );
     [catalog, state] = await Promise.all([call("menu"), call("state")]);
     if (catalog.guide.enabled) {
       guide = createGuide({
@@ -676,7 +737,14 @@ async function start() {
           catalog.can_order && !openBill() && !pending && !state.closed,
       });
     }
-    storeKey = sessionKey + ".cart." + catalog.visit_id;
+    // Retain in-progress carts across the QR format upgrade, using the verified table.
+    storeKey =
+      "dinex.visit." +
+      catalog.restaurant.slug +
+      "." +
+      catalog.table.id +
+      ".cart." +
+      catalog.visit_id;
     try {
       const old = JSON.parse(sessionStorage.getItem(storeKey) || "{}");
       cart = old.cart || [];
@@ -690,23 +758,46 @@ async function start() {
     meta = h(
       "header",
       { class: "guest-top" },
-      r.logo
-        ? h("img", { class: "rest-logo", src: r.logo, alt: "" })
-        : h("span", { class: "brandmark", "aria-hidden": "true" }),
-      h("div", {}, h("strong", {}, r.name), h("small", {}, catalog.table.name)),
-      h("span", { class: "powered" }, "DineX"),
+      brand(false),
+      h(
+        "div",
+        { class: "guest-venue" },
+        r.logo && h("img", { class: "rest-logo", src: r.logo, alt: "" }),
+        h("strong", {}, r.name),
+      ),
+      h("span", { class: "table-label" }, catalog.table.name),
     );
     nav = h("nav", { class: "guest-nav", "aria-label": "Table navigation" });
-    view = h("div", { class: "guest-content" });
-    cartDock = h("div", { class: "guest-cart-dock", "aria-live": "polite" });
-    root.replaceChildren(meta, nav, view, cartDock);
-    document.title = r.name + " · " + catalog.table.name;
+    view = h("div", {
+      class: "guest-content",
+      id: "guest-content",
+      tabindex: "-1",
+    });
+    root.replaceChildren(
+      h(
+        "a",
+        {
+          class: "skip",
+          href: "#guest-content",
+          onclick: (event) => {
+            event.preventDefault();
+            view.focus();
+          },
+        },
+        "Skip to menu content",
+      ),
+      meta,
+      nav,
+      view,
+    );
+    document.title = r.name + " · " + catalog.table.name + " · DineX";
     render();
   } catch (e) {
     root.replaceChildren(
       h(
         "div",
         { class: "form-page" },
+        brand(false),
         title("Table access", e.message),
         button("Try again", start, "btn light"),
       ),
@@ -733,3 +824,7 @@ setInterval(async () => {
 start();
 
 window.addEventListener("pagehide", () => guide?.leave());
+window.addEventListener("hashchange", () => location.reload());
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) location.reload();
+});

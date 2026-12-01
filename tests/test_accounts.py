@@ -246,3 +246,30 @@ def test_auth_rate_limit(world):
         "/api/platform/login", json={"email": "nobody@example.test", "password": "x"}
     )
     assert response.status_code == 429 and response.headers["retry-after"]
+
+
+def test_shared_browser_keeps_kitchen_and_owner_signins_separate(world):
+    r = world.restaurant()
+    world.member(r, "Kitchen")
+    client = r.c
+    header = {"X-DineX-Workspace": "kitchen"}
+    assert client.get("/api/restaurant/me", headers=header).status_code == 401
+    login = client.post(
+        "/api/restaurant/login",
+        headers=header,
+        json={
+            "slug": r.slug,
+            "email": "kitchen@example.test",
+            "password": world.password,
+        },
+    )
+    assert login.status_code == 200
+    assert (
+        "dx_kitchen=" in login.headers["set-cookie"]
+        and "max-age=" not in login.headers["set-cookie"].lower()
+    )
+    assert ok(client.get("/api/restaurant/me", headers=header))["role"] == "Kitchen"
+    assert ok(client.get("/api/restaurant/me"))["role"] == "Owner"
+    ok(client.post("/api/restaurant/logout", headers=header))
+    assert client.get("/api/restaurant/me", headers=header).status_code == 401
+    assert ok(client.get("/api/restaurant/me"))["role"] == "Owner"

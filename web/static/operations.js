@@ -250,12 +250,17 @@ export async function operationsPage(page, { user, refresh }) {
       billFilter = filter.querySelector("select").value;
       refresh();
     };
-    function details(b) {
-      let d;
+    function details(b, panel = stack(), dialog = null) {
+      const d = dialog || modal("Bill #" + b.id, panel);
       const next = billNext[b.status];
       const move = async (data) => {
-        await change("bills/" + b.id, data);
-        d.close();
+        const updated = await req("bills/" + b.id, { method: "PUT", data });
+        if (d.open) {
+          if (updated.status === "completed" || updated.status === "cancelled") d.close();
+          else details(updated, panel, d);
+        }
+        await refresh();
+        toast("Bill " + human(updated.status).toLowerCase() + ".");
       };
       const nodes = [
         h(
@@ -366,13 +371,13 @@ export async function operationsPage(page, { user, refresh }) {
           ),
         );
       }
-      d = modal("Bill #" + b.id, stack(...nodes));
+      panel.replaceChildren(...nodes.filter(Boolean));
     }
     const filtered = bills.filter(
       (b) => billFilter === "all" || b.status === billFilter,
     );
     return [
-      title("Checkout / bill requests", "Move bills forward from this list. Open a bill only for payment confirmation or details."),
+      title("Checkout / bill requests", "Open a bill to review adjustments, confirm payment and finish checkout in one place."),
       filter,
       section(
         "Table bills",
@@ -396,7 +401,7 @@ export async function operationsPage(page, { user, refresh }) {
             actions(
               button("View bill", () => details(b), "btn quiet small"),
               billNext[b.status] === "paid"
-                ? button("Record payment", () => details(b), "btn small")
+                ? rights.includes("payment") && button("Record payment", () => details(b), "btn small")
                 : billNext[b.status]
                   ? button(
                       billLabels[billNext[b.status]],

@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_GROQ_TRANSCRIPTION_MODEL = "whisper-large-v3"
 
 
 @dataclass(frozen=True)
@@ -18,8 +20,9 @@ class Config:
     ai_url: str = ""
     ai_model: str = ""
     ai_key: str = ""
-    gemini_key: str = ""
-    gemini_model: str = "gemini-flash-latest"
+    groq_key: str = ""
+    groq_model: str = DEFAULT_GROQ_MODEL
+    groq_transcription_model: str = DEFAULT_GROQ_TRANSCRIPTION_MODEL
 
 
 def init_config():
@@ -67,9 +70,18 @@ def load_config():
     url = env.get("DINEX_AI_URL", "")
     if url and urlsplit(url).scheme != "https":
         raise RuntimeError("Use HTTPS for the configured AI provider.")
-    model = env.get("DINEX_GEMINI_MODEL") or "gemini-flash-latest"
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", model):
-        raise RuntimeError("Use a Gemini model ID such as gemini-flash-latest.")
+    model = env.get("DINEX_GROQ_MODEL") or DEFAULT_GROQ_MODEL
+    transcription_model = (
+        env.get("DINEX_GROQ_TRANSCRIPTION_MODEL") or DEFAULT_GROQ_TRANSCRIPTION_MODEL
+    )
+    for name, value in (
+        ("DINEX_GROQ_MODEL", model),
+        ("DINEX_GROQ_TRANSCRIPTION_MODEL", transcription_model),
+    ):
+        if len(value) > 160 or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*", value
+        ):
+            raise RuntimeError(f"Enter a Groq model ID in {name}.")
     return Config(
         ROOT / env.get("DINEX_DATABASE", "data/universal.sqlite3"),
         key,
@@ -78,6 +90,7 @@ def load_config():
         url,
         env.get("DINEX_AI_MODEL", ""),
         env.get("DINEX_AI_KEY", ""),
-        env.get("GEMINI_API_KEY") or "",
-        model,
+        groq_key=(env.get("GROQ_API_KEY") or "").strip(),
+        groq_model=model,
+        groq_transcription_model=transcription_model,
     )

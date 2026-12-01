@@ -3,59 +3,54 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#133c32" />
-    <title>Restaurant operations · DineX</title>
+    <meta name="theme-color" content="#193638" />
+    <title>DineX · Restaurant service</title>
     <link rel="icon" href="/static/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/static/app.css" />
   </head>
   <body class="home">
     <header class="mast">
       <a class="brand" href="/" aria-label="DineX home"
-        ><span class="brandmark" aria-hidden="true"></span>Dine<span
-          class="brandx"
-          >X</span
-        ></a
+        ><span class="brandmark" aria-hidden="true"></span><span class="wordmark">Dine<span class="brandx">X</span></span></a
       >
-      <nav>
-        <a class="textlink" href="/platform">Platform administration</a
+      <nav aria-label="Account">
+        <a class="textlink" href="/register">Register a restaurant</a
         ><a class="btn light" href="/restaurant">Staff sign in</a>
       </nav>
     </header>
     <main class="home-main">
       <section class="home-intro">
         <div class="home-copy">
-          <p class="eyebrow">Restaurant operations</p>
-          <h1>From the first scan<br />to the <em>final bill.</em></h1>
+          <h1 class="home-wordmark"><span class="wordmark">Dine<span class="brandx">X</span></span></h1>
           <p class="lede">
-            Run your QR menu, kitchen tickets and table checkout from one
-            restaurant workspace.
+            QR menus, kitchen tickets and checkout for your restaurant.
           </p>
-          <div class="actions">
-            <a class="btn" href="/register"
-              >Register a restaurant <span aria-hidden="true">↗</span></a
-            ><a class="btn light" href="/restaurant">Open workspace</a>
-          </div>
+          <a class="btn" href="/restaurant"
+            >Open staff workspace <span aria-hidden="true">↗</span></a
+          >
         </div>
         <figure class="hero-photo">
           <img
             src="/static/table.webp"
-            alt="Roasted cauliflower and charred tomatoes served on a ceramic plate"
+            alt="Roasted cauliflower and charred tomatoes on a ceramic plate"
           />
         </figure>
       </section>
-      <section class="entry-grid" aria-label="Workspaces">
-        <a href="/restaurant"
-          ><span class="smallcap">Front of house</span>
-          <h2>Restaurant workspace <span>↗</span></h2>
-          <p>Menus, tables, service and billing.</p></a
-        ><a href="/kitchen"
+      <section class="entry-grid" aria-label="Restaurant tools">
+        <a href="/kitchen"
           ><span class="smallcap">Back of house</span>
-          <h2>Kitchen display <span>↗</span></h2>
-          <p>Live tickets and preparation stages.</p></a
-        ><a href="/platform"
-          ><span class="smallcap">Platform team</span>
-          <h2>Platform console <span>↗</span></h2>
-          <p>Registrations, access and restaurant plans.</p></a
+          <h2>Kitchen display <span aria-hidden="true">↗</span></h2>
+          <p>Open live tickets and move dishes through preparation.</p></a
+        >
+        <a href="/register"
+          ><span class="smallcap">For owners</span>
+          <h2>Register a restaurant <span aria-hidden="true">↗</span></h2>
+          <p>Set up a restaurant and its first owner account.</p></a
+        >
+        <a href="/platform"
+          ><span class="smallcap">For administrators</span>
+          <h2>Platform console <span aria-hidden="true">↗</span></h2>
+          <p>Review registrations, restaurant access and plans.</p></a
         >
       </section>
     </main>

@@ -10,7 +10,7 @@ from sqlalchemy.engine import URL
 from .models import Base, Plan, Policy
 
 APP_ID = 0x44585531
-VERSION = 2
+VERSION = 3
 
 
 def make_engine(path: Path):
@@ -67,6 +67,10 @@ def migrate(engine):
                 )
                 con.exec_driver_sql(
                     "ALTER TABLE items ADD COLUMN recipe_status TEXT NOT NULL DEFAULT 'unreviewed'"
+                )
+            if previous < 3:
+                con.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_dining_tables_qr_nonce ON dining_tables(qr_nonce)"
                 )
             con.exec_driver_sql(f"PRAGMA user_version={VERSION}")
             con.commit()

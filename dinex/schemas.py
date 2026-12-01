@@ -230,6 +230,13 @@ class QRAction(Body):
     action: Literal["rotate", "revoke"]
 
 
+class TablePass(Body):
+    code: Annotated[
+        str,
+        StringConstraints(min_length=64, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
+    ]
+
+
 class Enter(Body):
     table_id: Positive
     credential: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -286,9 +293,23 @@ class ServiceStep(Body):
     status: Literal["accepted", "resolved"]
 
 
+class MenuLimits(Body):
+    diets: list[Literal["vegan", "vegetarian", "non-vegetarian", "unspecified"]] = (
+        Field(max_length=4)
+    )
+    price_ceiling: Annotated[int, Field(ge=-1)] | None = None
+    minute_ceiling: Annotated[int, Field(ge=-1)] | None = None
+
+
+class MenuContext(Body):
+    item_ids: list[Positive] = Field(max_length=2000)
+    limits: MenuLimits
+
+
 class Question(Body):
     question: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)
     ]
     avoid: list[Allergen] = Field(default_factory=list, max_length=24)
     confirmed: bool = False
+    context: MenuContext | None = None

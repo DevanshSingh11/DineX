@@ -53,7 +53,7 @@ from ..security import (
     employee,
     password_hash,
     permissions,
-    qr_signature,
+    table_pass,
     require,
 )
 
@@ -247,8 +247,8 @@ def qr_url(db, request, u, ident):
         raise HTTPException(
             409, "Activate the table and generate a current credential."
         )
-    cfg, r = request.app.state.cfg, db.get(Restaurant, u.tenant)
-    return f"{cfg.public_url}/t/{r.slug}/{t.id}#{qr_signature(cfg, t)}"
+    cfg = request.app.state.cfg
+    return f"{cfg.public_url}/table#{table_pass(cfg, t)}"
 
 
 @router.post("/tables/{ident}/qr")

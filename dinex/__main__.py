@@ -10,10 +10,54 @@ from .schemas import PlatformAccount
 from .security import audit, password_hash
 
 
+def configure_groq():
+    from dataclasses import replace
+    import os
+    import httpx
+    from dotenv import set_key
+    from . import groq
+
+    key = getpass("Paste your Groq API key (input is hidden): ").strip()
+    if key.startswith("AIza"):
+        sys.exit(
+            "That looks like a Google API key. Create a Groq key at https://console.groq.com/keys."
+        )
+    if (
+        not key
+        or not key.isascii()
+        or not key.isprintable()
+        or any(c.isspace() for c in key)
+    ):
+        sys.exit("Enter a single Groq API key.")
+    cfg = replace(load_config(), groq_key=key)
+    print(f"Checking {cfg.groq_model} on Groq with a sample menu question...")
+    try:
+        groq.interpret(cfg, "Find rice", ["Rice"])
+        status = "Groq answered the sample question."
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if 400 <= code < 500 and code not in {408, 429}:
+            sys.exit(
+                f"Groq returned HTTP {code}. Check the key and the selected chat model. The previous configuration was kept."
+            )
+        status = f"Groq returned HTTP {code}. The key has not been verified."
+    except groq.PROVIDER_ERRORS:
+        status = (
+            "The connection check was inconclusive. Local menu search is available."
+        )
+    set_key(str(ROOT / ".env"), "GROQ_API_KEY", key)
+    print(status, "Groq key saved on this computer. Restart DineX.")
+    if os.environ.get("GROQ_API_KEY", key).strip() != key:
+        print(
+            "The GROQ_API_KEY environment variable takes priority. Update or unset it before restarting."
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python -m dinex")
     parser.add_argument(
-        "action", choices=["init", "bootstrap", "serve", "demo", "set-gemini"]
+        "action",
+        choices=["init", "bootstrap", "serve", "demo", "set-groq", "set-gemini"],
     )
     parser.add_argument(
         "--if-empty",
@@ -22,45 +66,26 @@ def main():
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8000, type=int)
+    parser.add_argument(
+        "--open-browser",
+        action="store_true",
+        help="Open DineX once the server is ready.",
+    )
     args = parser.parse_args()
-    if args.action in {"init", "set-gemini"}:
-        init_config()
     if args.action == "set-gemini":
-        from dataclasses import replace
-        from dotenv import set_key
-        from . import gemini
-        import httpx
-
-        key = getpass("Paste your Gemini API key here (input is hidden): ").strip()
-        if not key or any(c.isspace() for c in key) or not key.isascii():
-            sys.exit(
-                "Enter a single Gemini API key. Your previous configuration was kept."
-            )
-        cfg = replace(load_config(), gemini_key=key)
-        print(f"Checking {cfg.gemini_model} with one sample menu request...")
-        try:
-            gemini.interpret(cfg, "Find rice", ["Rice"])
-            status = "Gemini answered the sample request."
-        except httpx.HTTPStatusError as exc:
-            code = exc.response.status_code
-            if code in {400, 401, 403, 404}:
-                sys.exit(
-                    f"Google returned HTTP {code}. Check the key and model access, then run setup again. Your previous key was kept."
-                )
-            status = f"Google returned HTTP {code}. DineX will use local search if Gemini is unavailable."
-        except gemini.PROVIDER_ERRORS:
-            status = "The connection check could not finish. DineX can still search the menu locally."
-        set_key(str(ROOT / ".env"), "GEMINI_API_KEY", key)
-        print(status, "Key saved on this computer. Restart DineX.")
+        sys.exit(
+            "DineX AI now uses Groq. Run python -m dinex set-groq with a Groq API key."
+        )
+    if args.action in {"init", "set-groq"}:
+        init_config()
+    if args.action == "set-groq":
+        configure_groq()
         return
     cfg = load_config()
     if args.action == "serve":
-        import uvicorn
-        from .app import create_app
+        from .launch import serve
 
-        uvicorn.run(
-            create_app(cfg), host=args.host, port=args.port, proxy_headers=False
-        )
+        serve(cfg, args.host, args.port, open_browser=args.open_browser)
         return
     engine = make_engine(cfg.database)
     migrate(engine)

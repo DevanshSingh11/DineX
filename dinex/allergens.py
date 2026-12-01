@@ -52,7 +52,7 @@ LABELS = dict(
 _TERMS = {
     "milk": "milk|dairy|lactose|paneer|ghee|butter|cream|yogurt|yoghurt|curd|cheese|khoya|whey|casein|buttermilk|doodh|dudh|dahi|दूध|दही|पनीर|घी|मक्खन",
     "egg": "eggs|egg|albumen|anda|ande|अंडा|अंडे|अंडों",
-    "peanut": "peanut|peanuts|groundnut|groundnuts|peanut butter|moongfali|mungfali|मूंगफली|मूँगफली",
+    "peanut": "peanut|peanuts|penut|penuts|peenut|peenuts|groundnut|groundnuts|ground nut|ground nuts|peanut butter|moongfali|mungfali|moongphali|mungphali|मूंगफली|मूँगफली",
     "tree_nut": "tree nut|tree nuts|treenuts|almond|almonds|cashew|cashews|pistachio|pistachios|walnut|walnuts|hazelnut|hazelnuts|pecans|pecan|brazil nuts|macadamia|badam|badaam|kaju|pista|बादाम|काजू|पिस्ता|अखरोट",
     "wheat": "wheat|atta|maida|semolina|sooji|suji|गेहूँ|गेहूं|आटा|मैदा|सूजी",
     "gluten": "gluten|barley|rye|malt|oats|oat|ग्लूटेन|जौ",

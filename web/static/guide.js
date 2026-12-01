@@ -1,10 +1,5 @@
-import { h, actions, button, field } from "./ui.js";
+import { h, actions, button, field, wordmark } from "./ui.js";
 
-const examples = [
-  "Show me vegetarian starters under ₹300",
-  "What goes into paneer tikka?",
-  "I’m allergic to peanuts. Show me desserts.",
-];
 const fileTypes = {
   m4a: "audio/m4a",
   mp4: "audio/mp4",
@@ -12,7 +7,8 @@ const fileTypes = {
   mp3: "audio/mpeg",
   ogg: "audio/ogg",
   flac: "audio/flac",
-  aac: "audio/aac",
+  mpeg: "audio/mpeg",
+  mpga: "audio/mpga",
   webm: "audio/webm",
 };
 
@@ -27,6 +23,21 @@ export function createGuide({
   const names = Object.fromEntries(
     catalog.allergen_options.map(({ id, name }) => [id, name]),
   );
+  const featured =
+    catalog.items.find((i) => i.available && i.featured) ||
+    catalog.items.find((i) => i.available);
+  const examples = [
+    ["Find a starter", "Show me vegetarian starters"],
+    [
+      "Check ingredients",
+      featured
+        ? "What goes into " + featured.name + "?"
+        : "Compare the ingredients in two dishes",
+    ],
+    ["Avoid peanuts", "I’m allergic to peanuts. What can I choose?"],
+  ];
+  const turns = [];
+  let context = null;
   const format = (codes) => codes.map((id) => names[id] || id).join(", ");
   let draft = "",
     language = "en-IN",
@@ -63,6 +74,11 @@ export function createGuide({
       placeholder: "What sounds good, or what do you need to avoid?",
       value: draft,
     });
+    const trail = h("details", { class: "ai-history" });
+    const suggestions = h("div", {
+      class: "ai-examples",
+      "aria-label": "Example questions",
+    });
     const submit = h("button", { class: "btn", type: "submit" }, "Find dishes");
     const filterCount = h("summary", {});
     const filterPanel = h("details", { class: "ai-filters" }, filterCount);
@@ -79,9 +95,6 @@ export function createGuide({
     function updateDraft(value) {
       draft = value;
       input.value = value;
-      last = null;
-      shown = 4;
-      results.replaceChildren();
     }
     input.addEventListener("input", () => updateDraft(input.value));
     const filterGrid = h("div", { class: "ai-filter-grid" });
@@ -105,6 +118,8 @@ export function createGuide({
           selected.clear();
           last = null;
           unresolvedRequest = "";
+          context = null;
+          turns.length = 0;
           syncFilters();
           draw();
         },
@@ -113,10 +128,17 @@ export function createGuide({
     );
     syncFilters();
 
-    async function find(confirmed) {
+    async function find(confirmed, supplied = "") {
       const question =
-        input.value.trim() || (selected.size ? "Show me dishes" : "");
+        supplied ||
+        input.value.trim() ||
+        (selected.size ? "Show me dishes" : "");
       if (!question || busy) return;
+      if (last?.answer.needs_confirmation && !confirmed) {
+        status.textContent =
+          "Confirm the allergy filters below, or clear them before starting a different request.";
+        return;
+      }
       if (unresolvedRequest) {
         status.textContent =
           "Your earlier ingredient request still needs staff confirmation. Clear filters to start a new search.";
@@ -124,6 +146,8 @@ export function createGuide({
         return;
       }
       busy = true;
+      results.setAttribute("aria-busy", "true");
+      results.replaceChildren();
       submit.disabled = true;
       input.readOnly = true;
       const askedWith = [...selected];
@@ -131,11 +155,13 @@ export function createGuide({
       try {
         const answer = await call("assistant", {
           method: "POST",
-          data: { question, avoid: askedWith, confirmed },
+          data: { question, avoid: askedWith, confirmed, context },
         });
         if (!live()) return;
         if (
-          (input.value.trim() && input.value.trim() !== question) ||
+          (!supplied &&
+            input.value.trim() &&
+            input.value.trim() !== question) ||
           JSON.stringify([...selected]) !== JSON.stringify(askedWith)
         ) {
           status.textContent =
@@ -143,7 +169,24 @@ export function createGuide({
           return;
         }
         last = { question, answer };
-        if (answer.unresolved) unresolvedRequest = question;
+        if (answer.unresolved) {
+          unresolvedRequest = question;
+          context = null;
+        } else if (!answer.needs_confirmation) {
+          if (answer.items.length || answer.intent === "search") {
+            context = {
+              item_ids: answer.items.slice(0, 2000).map((row) => row.id),
+              limits: answer.limits,
+            };
+          }
+          turns.push(question);
+          if (turns.length > 6) turns.shift();
+          draft = "";
+          input.value = "";
+          input.placeholder = context?.item_ids.length
+            ? "Ask a follow-up, or search for another dish…"
+            : "Try a different dish, ingredient or course…";
+        }
         shown = 4;
         selected = new Set(answer.avoid);
         syncFilters();
@@ -153,8 +196,12 @@ export function createGuide({
             (answer.items.length === 1 ? " menu match." : " menu matches.");
         draw();
       } catch (error) {
-        if (live()) status.textContent = error.message;
+        if (live()) {
+          status.textContent = error.message;
+          draw();
+        }
       } finally {
+        results.removeAttribute("aria-busy");
         busy = false;
         submit.disabled = false;
         input.readOnly = false;
@@ -162,8 +209,11 @@ export function createGuide({
     }
     function card(row) {
       const recorded = row.recipe_status !== "unreviewed";
-      const dish = button("View dish", () => onDish(row.id), "btn light small");
-      dish.disabled = !canOrder();
+      const dish = button(
+        canOrder() ? "View dish" : "Recipe details",
+        () => onDish(row.id),
+        "btn light small",
+      );
       return h(
         "article",
         { class: "ai-dish" },
@@ -173,7 +223,17 @@ export function createGuide({
           h("h3", {}, row.name),
           h("strong", {}, cash(row.price)),
         ),
-        h("p", { class: "muted" }, row.category + " · " + row.dietary),
+        h(
+          "p",
+          { class: "ai-facts" },
+          [
+            row.category,
+            row.dietary !== "unspecified" && row.dietary,
+            row.minutes ? row.minutes + " min" : "Prep time unlisted",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
         h("p", {}, row.ingredients || "Ingredients haven’t been recorded."),
         h(
           "small",
@@ -193,6 +253,16 @@ export function createGuide({
     }
     function draw() {
       results.replaceChildren();
+      trail.hidden = !turns.length;
+      trail.replaceChildren(
+        h("summary", {}, "Recent questions (" + turns.length + ")"),
+        h(
+          "ol",
+          {},
+          turns.map((text) => h("li", {}, text)),
+        ),
+      );
+      suggestions.hidden = !!last || !!unresolvedRequest;
       if (!last && unresolvedRequest) {
         results.append(
           h(
@@ -212,14 +282,17 @@ export function createGuide({
       if (!last) return;
       const { answer, question } = last;
       results.append(
+        h("p", { class: "ai-asked" }, "You asked", h("strong", {}, question)),
         h(
           "h2",
           {},
           answer.needs_confirmation
             ? "Check your filters"
-            : answer.items.length
-              ? "From the menu"
-              : "About your request",
+            : answer.intent === "compare"
+              ? "Dish comparison"
+              : answer.items.length
+                ? "From the menu"
+                : "About your request",
         ),
         h("p", {}, answer.message),
       );
@@ -230,12 +303,25 @@ export function createGuide({
             { class: "ai-selection" },
             format([...selected]) || "Choose your filters above.",
           ),
-          button("Use these allergy filters", () => find(true)),
+          button("Use these allergy filters", () => find(true, question)),
         );
       }
       if (answer.preparation_note)
         results.append(
           h("p", { class: "ai-caution" }, answer.preparation_note),
+        );
+      if (answer.unresolved)
+        results.append(
+          button("Edit allergy request", () => {
+            unresolvedRequest = "";
+            last = null;
+            context = null;
+            updateDraft(question);
+            syncFilters();
+            draw();
+            input.focus();
+            status.textContent = "Name each ingredient to avoid, then choose Find dishes.";
+          }, "btn light small"),
         );
       if (answer.ask_staff)
         results.append(
@@ -254,7 +340,11 @@ export function createGuide({
         results.append(
           h(
             "div",
-            { class: "ai-dish-list" },
+            {
+              class:
+                "ai-dish-list" +
+                (answer.intent === "compare" ? " ai-compare" : ""),
+            },
             answer.items.slice(0, shown).map(card),
           ),
         );
@@ -270,6 +360,31 @@ export function createGuide({
             ),
           );
       }
+      if (answer.items.length > 2000)
+        results.append(
+          h(
+            "small",
+            { class: "muted" },
+            "Follow-ups cover the first 2,000 matches. Narrow the search for a shorter list.",
+          ),
+        );
+      if (answer.items.length) {
+        const prompts =
+          answer.items.length > 1
+            ? [
+                "Cheapest of these",
+                "Quickest of these",
+                "Compare the first two",
+              ]
+            : ["What’s in the first one?"];
+        results.append(
+          h(
+            "div",
+            { class: "ai-examples", "aria-label": "Follow-up questions" },
+            prompts.map((q) => button(q, () => find(false, q), "chip")),
+          ),
+        );
+      }
       if ("speechSynthesis" in window && window.SpeechSynthesisUtterance) {
         results.append(
           button(
@@ -281,7 +396,13 @@ export function createGuide({
                 answer.preparation_note,
                 answer.items
                   .slice(0, 4)
-                  .map((i) => i.name)
+                  .map(
+                    (i) =>
+                      i.name +
+                      ", " +
+                      cash(i.price) +
+                      (i.minutes ? ", " + i.minutes + " minutes" : ""),
+                  )
                   .join(", "),
               ]
                 .filter(Boolean)
@@ -295,10 +416,17 @@ export function createGuide({
         );
       }
       const source =
-        answer.mode === "Gemini" ? "Gemini · restaurant menu" : answer.mode;
+        answer.mode === "Groq" ? "Groq · restaurant menu" : answer.mode;
       results.append(h("small", { class: "muted" }, source));
     }
     const voice = h("div", { class: "ai-voice" });
+    const voiceOptions = h(
+      "details",
+      { class: "ai-voice-options" },
+      h("summary", {}, "Voice options"),
+      voice,
+    );
+    let voiceAction;
     const Recognizer =
       window.SpeechRecognition || window.webkitSpeechRecognition;
     const secure = window.isSecureContext ?? location.protocol === "https:";
@@ -367,8 +495,9 @@ export function createGuide({
         "btn light",
       );
       speak.setAttribute("aria-pressed", "false");
+      voiceAction = speak;
       voice.append(
-        actions(speak, lang),
+        lang,
         h(
           "small",
           { class: "muted" },
@@ -376,6 +505,15 @@ export function createGuide({
         ),
       );
     } else {
+      voiceAction = button(
+        "Dictate",
+        () => {
+          input.focus();
+          status.textContent =
+            "Tap the microphone on your phone keyboard, then review your words before searching.";
+        },
+        "btn light",
+      );
       voice.append(
         h(
           "p",
@@ -384,10 +522,12 @@ export function createGuide({
         ),
       );
     }
-    if (catalog.guide.gemini) {
+    if (catalog.guide.groq) {
       const picker = h("input", {
         type: "file",
-        accept: "audio/*,.m4a,.webm",
+        accept: Object.keys(fileTypes)
+          .map((ext) => "." + ext)
+          .join(","),
         "aria-label": "Choose audio recording",
       });
       const capture = h("input", {
@@ -398,18 +538,30 @@ export function createGuide({
       });
       let clip;
       const sendClip = button(
-        "Transcribe with Gemini",
+        "Transcribe with Groq",
         async () => {
           const file = clip;
           if (!file) return;
+          if (!file.size) {
+            status.textContent =
+              "This recording is empty. Try another voice note.";
+            return;
+          }
           if (file.size > 4 * 1024 * 1024) {
-            status.textContent = "Choose a voice note smaller than 4 MB.";
+            status.textContent = "Choose a voice note up to 4 MB.";
             return;
           }
           status.textContent = "Transcribing your voice note…";
           try {
-            const media =
-              fileTypes[file.name.split(".").pop().toLowerCase()] || file.type;
+            const extension = file.name.split(".").pop().toLowerCase();
+            const media = Object.hasOwn(fileTypes, extension)
+              ? fileTypes[extension]
+              : file.type;
+            if (extension === "aac" || media === "audio/aac") {
+              status.textContent =
+                "Choose an M4A, WAV, MP3 or WebM recording for Groq.";
+              return;
+            }
             const result = await call("assistant/transcribe", {
               method: "POST",
               bytes: file,
@@ -429,50 +581,59 @@ export function createGuide({
       );
       const row = h("div", { hidden: true }, sendClip);
       const chosen = h("small", { class: "muted" });
+      const record = button(
+        "Record a voice note",
+        () => capture.click(),
+        "btn light",
+      );
+      if (!(Recognizer && secure)) voiceAction = record;
+      const clipPanel = h(
+        "details",
+        { class: "ai-clip" },
+        h("summary", {}, "Use a voice note"),
+      );
       function selectClip(event) {
         clip = event.target.files[0];
         chosen.textContent = clip ? clip.name : "";
         row.hidden = !clip;
+        if (clip) {
+          voiceOptions.open = true;
+          clipPanel.open = true;
+          status.textContent =
+            "Your voice note is ready. Choose Transcribe with Groq to send it.";
+        }
       }
       picker.onchange = capture.onchange = selectClip;
-      voice.append(
+      clipPanel.append(
         h(
-          "details",
-          { class: "ai-clip", open: !(Recognizer && secure) },
-          h("summary", {}, "Use a voice note"),
-          h(
-            "p",
-            {},
-            "Record on your phone or choose an audio file (up to 4 MB). Transcribe sends it to Google Gemini.",
-          ),
-          button(
-            "Record a voice note",
-            () => capture.click(),
-            "btn light small",
-          ),
-          capture,
-          picker,
-          chosen,
-          row,
+          "p",
+          {},
+          "Record or choose audio up to 4 MB. Choosing Transcribe sends it to Groq.",
         ),
+        capture,
+        picker,
+        chosen,
+        row,
       );
+      if (voiceAction !== record) clipPanel.insertBefore(record, capture);
+      voice.append(clipPanel);
     }
     const form = h(
       "form",
       { class: "ai-composer" },
       h("label", { for: "ai-question" }, "Your question"),
       input,
-      voice,
+      actions(submit, voiceAction),
       filterPanel,
+      voiceOptions,
       catalog.guide.external &&
         h(
           "small",
           { class: "muted" },
-          catalog.guide.gemini
-            ? "Gemini can interpret your menu request. Only the restaurant’s menu supplies dish details."
+          catalog.guide.groq
+            ? "Groq interprets menu questions. Dish details come from this restaurant’s menu."
             : "Your menu request may be sent to the restaurant’s AI provider.",
         ),
-      actions(submit),
       status,
     );
     form.onsubmit = (e) => {
@@ -484,6 +645,45 @@ export function createGuide({
       }
       find(false);
     };
+    for (const [label, question] of examples)
+      suggestions.append(
+        button(
+          label,
+          () => {
+            updateDraft(question);
+            return find(false, question);
+          },
+          "chip",
+        ),
+      );
+    const reset = button(
+      "New search",
+      () => {
+        if (busy) return;
+        if (last?.answer.needs_confirmation) {
+          status.textContent =
+            "Confirm the allergy filters below or choose Clear filters.";
+          return;
+        }
+        if (activeMic) activeMic.abort();
+        window.speechSynthesis?.cancel();
+        turns.length = 0;
+        context = null;
+        draft = "";
+        input.value = "";
+        last = null;
+        shown = 4;
+        status.textContent = unresolvedRequest
+          ? "Review the ingredient check below."
+          : selected.size
+            ? "Starting fresh with your selected allergy filters."
+            : "";
+        input.placeholder = "What sounds good, or what do you need to avoid?";
+        draw();
+        input.focus();
+      },
+      "btn quiet small",
+    );
     draw();
     return h(
       "div",
@@ -491,31 +691,19 @@ export function createGuide({
       h(
         "header",
         { class: "section-head" },
-        h("h1", {}, "DineX AI"),
+        h("div", { class: "split" }, h("h1", { class: "guide-title" }, wordmark(), " ", h("span", { class: "guide-ai" }, "AI")), reset),
         h(
           "p",
           {},
-          "Find a dish at " +
+          "Find a dish, compare prices or check the kitchen’s ingredient notes at " +
             catalog.restaurant.name +
-            " by name, price, ingredients or allergy.",
+            ".",
         ),
       ),
       form,
-      h(
-        "div",
-        { class: "ai-examples", "aria-label": "Example questions" },
-        examples.map((q) =>
-          button(
-            q,
-            () => {
-              updateDraft(q);
-              input.focus();
-            },
-            "chip",
-          ),
-        ),
-      ),
+      suggestions,
       results,
+      trail,
     );
   }
   return { pane, leave };

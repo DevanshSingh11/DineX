@@ -122,12 +122,7 @@ def test_qr_rotation_revoke_and_existing_receipt(world, dining):
     assert r.c.get(qr + "qr.png").content.startswith(b"\x89PNG")
     old = urlsplit(s.url).fragment
     ok(r.c.post(qr + "credential", json={"action": "rotate"}))
-    assert (
-        world.c.post(
-            "/api/guest/enter/" + r.slug, json={"table_id": s.table, "credential": old}
-        ).status_code
-        == 404
-    )
+    assert world.c.post("/api/guest/enter", json={"code": old}).status_code == 404
     assert g.post("/api/guest/orders", json=world.line(s)).status_code == 409
     assert ok(g.post("/api/guest/bills"))["status"] == "pending"
     ok(r.c.post(qr + "credential", json={"action": "revoke"}))
@@ -173,3 +168,38 @@ def test_service_and_grounded_assistant(world, dining):
         ok(g.post("/api/guest/assistant", json={"question": "Cauliflower"}))["items"]
         == []
     )
+
+
+def test_table_pass_exchange_resume_and_printed_compatibility(world, dining):
+    from dinex.db import unit
+    from dinex.models import DiningTable
+    from dinex.security import qr_signature
+
+    r, first, guest = dining
+    qr = urlsplit(first.url)
+    assert qr.path == "/table" and not qr.query and len(qr.fragment) == 64
+    entry = {"code": qr.fragment}
+    again = ok(guest.post("/api/guest/enter", json=entry))
+    assert again["visit_id"] == ok(guest.get("/api/guest/menu"))["visit_id"]
+    with unit(world.app.state.engine) as db:
+        printed = qr_signature(world.app.state.cfg, db.get(DiningTable, first.table))
+    old = ok(
+        guest.post(
+            "/api/guest/enter/" + r.slug,
+            json={"table_id": first.table, "credential": printed},
+        )
+    )
+    assert old == again
+
+    second = ok(r.c.post("/api/restaurant/tables", json={"name": "Veranda"}))
+    next_qr = urlsplit(ok(r.c.post(f"/api/restaurant/tables/{second['id']}/qr"))["url"])
+    assert next_qr.path == qr.path and next_qr.fragment != qr.fragment
+    seated = ok(guest.post("/api/guest/enter", json={"code": next_qr.fragment}))
+    assert seated["visit_id"] != again["visit_id"]
+    another_visit = world.http()
+    another_visit.headers["Authorization"] = "Bearer " + seated["token"]
+    assert ok(another_visit.get("/api/guest/menu"))["table"] == {
+        "id": second["id"],
+        "name": "Veranda",
+    }
+    assert ok(guest.get("/api/guest/menu"))["table"]["id"] == first.table

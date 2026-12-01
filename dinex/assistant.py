@@ -5,9 +5,16 @@ import re
 
 import httpx
 
-from . import gemini
+from . import groq
 from .allergens import LABELS, TERM, detected, eligible, normalize
-from .menu_search import apply_limits, rank_all
+from .menu_search import (
+    english_text,
+    follow_up,
+    rank_all,
+    search_limits,
+    tokens,
+    within_limits,
+)
 
 CAUTION = (
     "Ask staff to check the current recipe, your selected options and shared equipment "
@@ -26,7 +33,7 @@ ALERT = re.compile(
 )
 MEDICAL = re.compile(r"diabet|pregnan|medical|anaphyla|blood sugar|kidney|गर्भ|मधुमेह")
 PREFIX = re.compile(
-    r"(?:allerg(?:ic|y|ies)\s+to|allerg(?:y|ies)\s*(?:is|are|:)|intoleran(?:t of|t to|ce to)|"
+    r"(?:allerg(?:ic|y|ies)\s+(?:to|from|of)\b|allerg(?:y|ies)\s*(?:is|are|:)|intoleran(?:t of|t to|ce to)|"
     r"without|avoiding|avoid|exclude|excluding|free from|free of|"
     + NEGATIVE
     + r"|\bno\b)\s*"
@@ -39,7 +46,7 @@ CLAUSES = re.compile(
     r"(?<!\d)[.!?;।॥]+|[!?;।॥]+|\.(?=\s|$)|\bbut\b|"
     r"(?:,|\band\b)\s+(?=(?:no|without|avoid|exclude|hold)\b)|"
     r"\band\s+(?=(?:i\b|we\b|can't\b|cannot\b|without\b|no\b|avoid\b|show\b|want\b))|"
-    r"\s*,?\s+(?=(?:show|what|which|suggest|recommend|give me|can i|could i|looking for|kuch|दिखाओ)\b)"
+    r"\s*,?\s+(?:so\s+)?(?=(?:show|what|which|suggest|recommend|give me|tell me|can i|could i|looking for|kuch|दिखाओ)\b)"
 )
 LIST_FILLER = re.compile(
     r"\b(?:and|or|also|both|either|all|any|the|a|an|products?|please|thanks|too|anything|including|"
@@ -51,6 +58,7 @@ OUTPUT = (
     "id",
     "name",
     "price",
+    "minutes",
     "dietary",
     "ingredients",
     "description",
@@ -64,8 +72,10 @@ OUTPUT = (
 def read_restrictions(question):
     """Parse each exclusion separately so a second allergy cannot erase the first."""
     q = normalize(question)
+    q = re.sub(r"\balerg(y|ies|ic)\b", r"allerg\1", q)
     if not ALERT.search(q):
         return False, set(), question, False
+    q = re.sub(r"\b(i|we)\s+(?:hace|hve|hv)\b", r"\1 have", q)
     selected, shopping = set(), []
     unresolved = False
     for clause in filter(None, CLAUSES.split(q)):
@@ -111,6 +121,46 @@ def read_restrictions(question):
         leftovers = LIST_FILLER.sub("", TERM.sub(" ", scope))
         unresolved |= bool(leftovers) or not codes
     return True, selected, " ".join(shopping), unresolved or not selected
+
+
+def ingredient_answer(dish, question):
+    """Explain a named recipe or a specific allergen using only the current catalog."""
+    check = re.search(
+        r"\b(?:contain(?:s)?|include(?:s)?|made with|traces? of|does .+? have)\s+(.+)",
+        normalize(question),
+    )
+    targets = detected(check[1]) if check else set()
+    ingredients = dish.get("ingredients", "")
+    if not targets:
+        if ingredients:
+            return f"{dish['name']} lists {ingredients.rstrip('.')}.", False
+        return f"The kitchen hasn’t listed ingredients for {dish['name']}.", True
+    declared = set(dish.get("allergens", [])) | detected(
+        ingredients + ", " + dish["name"]
+    )
+    traces = set(dish.get("may_contain", []))
+    choices = detected(
+        ", ".join(
+            o["name"] for group in dish.get("groups", []) for o in group["options"]
+        )
+    )
+    for recorded in (declared, traces, choices):
+        if "wheat" in recorded:
+            recorded.add("gluten")
+    notes = []
+    for code in sorted(targets):
+        label = LABELS[code]
+        if code in declared:
+            notes.append(f"{label} appears in the recipe")
+        elif code in traces:
+            notes.append(f"{label} is listed as a possible trace")
+        elif code in choices:
+            notes.append(f"{label} appears in a customization option")
+        else:
+            notes.append(f"the kitchen would need to confirm {label.lower()}")
+    return dish["name"] + " — " + ". ".join(
+        n[0].upper() + n[1:] for n in notes
+    ) + ".", True
 
 
 class RemoteRanker:
@@ -163,7 +213,7 @@ class RemoteRanker:
         return list(dict.fromkeys(ids))[:4]
 
 
-def answer(cfg, question, menu, avoid=(), confirmed=False):
+def answer(cfg, question, menu, avoid=(), confirmed=False, *, context=None):
     categories = {c["id"]: c["name"] for c in menu.get("categories", [])}
     rows = [
         dict(i, category=categories.get(i.get("category_id"), ""))
@@ -173,15 +223,23 @@ def answer(cfg, question, menu, avoid=(), confirmed=False):
     allergy, picked, search, unknown = read_restrictions(question)
     selected = set(avoid) | picked
     mode = "local menu guide"
+    intent, positions = follow_up(search, bool(context))
+    previous_limits = context["limits"] if context and intent != "search" else None
+    limits = search_limits(question, search, previous=previous_limits)
 
     def reply(message, items=(), *, confirm=False, staff=False):
         return {
             "mode": mode,
+            "intent": intent,
+            "limits": limits,
             "message": message,
             "items": [
                 {
                     key: i.get(
-                        key, [] if key in {"may_contain", "allergens"} else "unreviewed"
+                        key,
+                        []
+                        if key in {"may_contain", "allergens"}
+                        else (0 if key == "minutes" else ""),
                     )
                     for key in OUTPUT
                 }
@@ -190,22 +248,24 @@ def answer(cfg, question, menu, avoid=(), confirmed=False):
             "avoid": sorted(selected),
             "needs_confirmation": confirm,
             "ask_staff": staff or bool(selected) or allergy,
-            "unresolved": staff and not confirm,
+            "unresolved": staff and not confirm and not items,
             "preparation_note": CAUTION if selected or allergy or staff else "",
         }
 
     if MEDICAL.search(normalize(question)) or unknown:
         return reply(STAFF, staff=True)
-    if not allergy and cfg.gemini_key:
+    filter_only = bool(selected) and not tokens(english_text(search))
+    if not allergy and cfg.groq_key and intent == "search" and not filter_only:
         try:
-            parsed = gemini.interpret(cfg, question, list(categories.values()))
-            mode = "Gemini"
+            parsed = groq.interpret(cfg, question, list(categories.values()))
+            mode = "Groq"
             selected.update(parsed["avoid"])
             allergy = parsed["restriction"] or bool(parsed["avoid"])
             if parsed["needs_staff"] or (allergy and not parsed["avoid"]):
                 return reply(STAFF, staff=True)
             search = parsed["search"]
-        except gemini.PROVIDER_ERRORS:
+            limits = search_limits(question, search)
+        except groq.PROVIDER_ERRORS:
             mode = "local menu guide · provider unavailable"
 
     if allergy and (not confirmed or not selected.issubset(set(avoid))):
@@ -214,6 +274,66 @@ def answer(cfg, question, menu, avoid=(), confirmed=False):
             confirm=True,
             staff=True,
         )
+    if intent != "search":
+        if not context or not context["item_ids"]:
+            return reply(
+                "Search for a dish or course first so I know which dishes you mean."
+            )
+        by_id = {row["id"]: row for row in rows}
+        original_ids = list(dict.fromkeys(context["item_ids"]))
+        if intent == "single":
+            if len(original_ids) != 1:
+                return reply(
+                    "Which dish do you mean? Give its name or say ‘the second one’."
+                )
+            positions = [0]
+        if positions:
+            if max(positions) >= len(original_ids):
+                return reply(
+                    "That position isn’t in the previous list. Choose a dish by name."
+                )
+            original_ids = [original_ids[n] for n in positions]
+        rows = [by_id[n] for n in original_ids if n in by_id]
+        rows = [
+            row
+            for row in rows
+            if within_limits(row, limits) and eligible(row, selected)
+        ]
+        if intent == "compare" and len(rows) < 2:
+            return reply(
+                "I need two available dishes matching your filters to compare them."
+            )
+        if intent in {"detail", "single"}:
+            if rows:
+                dish = rows[0]
+                message, kitchen = ingredient_answer(dish, question)
+                return reply(message, rows, staff=kitchen)
+            return reply("That dish is unavailable or no longer matches your filters.")
+        if intent == "compare":
+            return reply(
+                "Compare the listed prices, preparation times and ingredients below.",
+                rows,
+            )
+        if intent == "price":
+            rows = rank_all(rows, search)
+            rows.sort(key=lambda row: (row["price"], row["name"]))
+            return reply(
+                "Lowest listed price first."
+                if rows
+                else "No previous matches meet these filters.",
+                rows,
+            )
+        if intent == "time":
+            timed = sorted(
+                (row for row in rank_all(rows, search) if row.get("minutes", 0) > 0),
+                key=lambda row: (row["minutes"], row["price"], row["name"]),
+            )
+            return reply(
+                "Shortest listed preparation time first."
+                if timed
+                else "No matching dish has a recorded preparation time.",
+                timed,
+            )
     named = [
         row
         for row in rows
@@ -224,12 +344,13 @@ def answer(cfg, question, menu, avoid=(), confirmed=False):
     ]
     candidates = [
         row
-        for row in apply_limits(named or rows, question, search)
-        if eligible(row, selected)
+        for row in (named or rows)
+        if within_limits(row, limits) and eligible(row, selected)
     ]
     ranked = rank_all(candidates, search)
     if (
-        not cfg.gemini_key
+        intent == "search"
+        and not cfg.groq_key
         and cfg.ai_url
         and cfg.ai_key
         and cfg.ai_model
@@ -244,7 +365,7 @@ def answer(cfg, question, menu, avoid=(), confirmed=False):
             by_id = {i["id"]: i for i in shortlist}
             ranked = [by_id[id_] for id_ in ids if id_ in by_id]
             mode = "AI provider"
-        except gemini.PROVIDER_ERRORS:
+        except groq.PROVIDER_ERRORS:
             mode = "local menu guide · provider unavailable"
     if selected:
         labels = ", ".join(LABELS[k] for k in sorted(selected))
@@ -253,9 +374,9 @@ def answer(cfg, question, menu, avoid=(), confirmed=False):
             if ranked
             else "No matching recipe has enough information for these filters. Ask staff for help."
         )
-    elif len(named) == 1 and ranked and ranked[0]["ingredients"]:
-        dish = ranked[0]
-        message = f"{dish['name']} lists {dish['ingredients'].rstrip('.')}."
+    elif len(named) == 1 and ranked:
+        message, kitchen = ingredient_answer(ranked[0], question)
+        return reply(message, ranked, staff=kitchen)
     else:
         message = (
             "Here’s what I found on this menu."

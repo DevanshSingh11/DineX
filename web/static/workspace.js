@@ -17,8 +17,11 @@ import { platformPage } from "./platform.js";
 import { managementPage } from "./management.js";
 import { operationsPage } from "./operations.js";
 
-const isPlatform = location.pathname === "/platform";
-const kitchenOnly = location.pathname === "/kitchen";
+const entryPath = "/" + location.pathname.split("/")[1];
+const workspacePath = entryPath + "/workspace";
+const tabKey = "dinex.signed-in" + entryPath;
+const isPlatform = entryPath === "/platform";
+const kitchenOnly = entryPath === "/kitchen";
 const realm = isPlatform ? "platform" : "restaurant";
 const names = {
   overview: "Overview",
@@ -52,7 +55,7 @@ let user,
   inFlight = false;
 
 function playAlert(kind = "order") {
-  if (localStorage.getItem("dinex.alert-sounds") !== "on" || !audioContext) return;
+  if (localStorage.getItem("dinex.alert-sounds") !== "on" || audioContext?.state !== "running") return;
   const now = audioContext.currentTime;
   const notes = kind === "service" ? [660, 880] : kind === "bill" ? [520, 780] : [740, 980];
   notes.forEach((frequency, index) => {
@@ -70,33 +73,51 @@ function playAlert(kind = "order") {
   });
 }
 function soundControl() {
-  const enabled = localStorage.getItem("dinex.alert-sounds") === "on";
-  soundButton = button(enabled ? "Sound on" : "Sound off", async () => {
-    const turnOn = localStorage.getItem("dinex.alert-sounds") !== "on";
-    if (turnOn) {
-      const Audio = window.AudioContext || window.webkitAudioContext;
-      if (Audio) { audioContext ||= new Audio(); await audioContext.resume(); }
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  const wanted = () => localStorage.getItem("dinex.alert-sounds") === "on";
+  const playing = () => wanted() && audioContext?.state === "running";
+  function label() {
+    if (!soundButton) return;
+    const enabled = playing();
+    let text = "Sound off";
+    if (!Audio) text = "Sound unavailable";
+    else if (enabled) text = "Sound on";
+    else if (wanted()) text = "Resume sound";
+    soundButton.textContent = text;
+    soundButton.setAttribute("aria-pressed", String(enabled));
+  }
+  soundButton = button("", async () => {
+    if (playing()) {
+      localStorage.setItem("dinex.alert-sounds", "off");
+    } else {
+      if (!audioContext || audioContext.state === "closed") audioContext = new Audio();
+      audioContext.onstatechange = label;
+      await audioContext.resume();
       localStorage.setItem("dinex.alert-sounds", "on");
       playAlert();
-    } else localStorage.setItem("dinex.alert-sounds", "off");
-    soundButton.textContent = turnOn ? "Sound on" : "Sound off";
-    soundButton.setAttribute("aria-pressed", String(turnOn));
+    }
+    label();
   }, "btn light small sound-toggle");
-  soundButton.setAttribute("aria-pressed", String(enabled));
+  soundButton.disabled = !Audio;
+  label();
   return soundButton;
 }
 
 export function signIn() {
   user = null;
+  main = null;
   current = "";
+  sessionStorage.removeItem(tabKey);
+  if (location.pathname !== entryPath || location.hash)
+    history.replaceState(null, "", entryPath);
   document.title =
     (isPlatform ? "Platform" : kitchenOnly ? "Kitchen" : "Restaurant") +
     " sign in · DineX";
-  const name = isPlatform
-    ? "Platform console"
-    : kitchenOnly
-      ? "Kitchen display"
-      : "Restaurant workspace";
+  const heading = isPlatform ? "Platform admin sign in" : kitchenOnly ? "Kitchen sign in" : "Restaurant sign in";
+  const hint = isPlatform
+    ? "Use the administrator account you created during setup."
+    : kitchenOnly ? "Enter your restaurant slug and kitchen account."
+    : "Enter your restaurant slug and staff account.";
   const contents = [
     !isPlatform &&
       field("Restaurant slug", "slug", {
@@ -126,12 +147,13 @@ export function signIn() {
         h(
           "div",
           {},
-          h("p", { class: "eyebrow" }, name),
-          title("Welcome back."),
+          title(heading, hint),
           form(
             contents,
             async (data) => {
               await api(realm + "/login", { method: "POST", data });
+              sessionStorage.setItem(tabKey, "1");
+              history.replaceState(null, "", workspacePath);
               await start();
             },
             "Sign in",
@@ -418,5 +440,12 @@ window.addEventListener("hashchange", () => {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
+function openPage() {
+  if (location.pathname === workspacePath && sessionStorage.getItem(tabKey) === "1") start();
+  else signIn();
+}
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) openPage();
+});
 setInterval(poll, 5000);
-start();
+openPage();

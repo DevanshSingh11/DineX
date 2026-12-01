@@ -1,43 +1,55 @@
+import base64
 import hmac
 import secrets
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 
 from ..assistant import answer
-from .. import gemini
+from .. import groq
 from ..catalog import PUBLIC_PROFILE, entitlement, fields, menu
 from ..db import add, database, owned, rows
 from ..models import Bill, DiningTable, Order, Plan, Restaurant, Service, Visit, now
 from ..ordering import bill_view, current_table, order_view, place, request_bill
-from ..schemas import Enter, OrderInput, Question, ServiceInput
+from ..schemas import Enter, OrderInput, Question, ServiceInput, TablePass
 from ..security import audit, digest, guest, qr_signature
 
 router = APIRouter(prefix="/api/guest")
 
 
-@router.post("/enter/{slug}")
-def enter(slug: str, data: Enter, request: Request, db=Depends(database)):
+def active_tables():
+    return (
+        select(DiningTable)
+        .join(Restaurant, DiningTable.tenant == Restaurant.id)
+        .where(
+            Restaurant.status == "active",
+            DiningTable.active.is_(True),
+            DiningTable.qr_enabled.is_(True),
+        )
+    )
+
+
+@router.post("/enter")
+def enter(data: TablePass, request: Request, db=Depends(database)):
     request.app.state.limits.hit(request, "enter", 90)
-    r = db.scalar(
-        select(Restaurant).where(Restaurant.slug == slug, Restaurant.status == "active")
+    packed = base64.urlsafe_b64decode(data.code)
+    table = db.scalar(active_tables().where(DiningTable.qr_nonce == packed[:16].hex()))
+    return open_visit(request, db, table, packed[16:].hex())
+
+
+@router.post("/enter/{slug}")
+def enter_printed_qr(slug: str, data: Enter, request: Request, db=Depends(database)):
+    request.app.state.limits.hit(request, "enter", 90)
+    table = db.scalar(
+        active_tables().where(Restaurant.slug == slug, DiningTable.id == data.table_id)
     )
-    t = (
-        db.scalar(
-            select(DiningTable).where(
-                DiningTable.tenant == r.id, DiningTable.id == data.table_id
-            )
-        )
-        if r
-        else None
-    )
-    if (
-        not t
-        or not t.active
-        or not t.qr_enabled
-        or not hmac.compare_digest(
-            qr_signature(request.app.state.cfg, t), data.credential
-        )
+    return open_visit(request, db, table, data.credential)
+
+
+def open_visit(request, db, table, proof):
+    if table is None or not hmac.compare_digest(
+        qr_signature(request.app.state.cfg, table), proof
     ):
         raise HTTPException(
             404,
@@ -49,10 +61,10 @@ def enter(slug: str, data: Enter, request: Request, db=Depends(database)):
         old = db.scalar(
             select(Visit).where(
                 Visit.digest == digest(auth[2]),
-                Visit.tenant == r.id,
-                Visit.table_id == t.id,
+                Visit.tenant == table.tenant,
+                Visit.table_id == table.id,
                 Visit.expires > now(),
-                Visit.qr_nonce == t.qr_nonce,
+                Visit.qr_nonce == table.qr_nonce,
                 Visit.closed.is_(False),
             )
         )
@@ -62,9 +74,9 @@ def enter(slug: str, data: Enter, request: Request, db=Depends(database)):
     v = add(
         db,
         Visit,
-        tenant=r.id,
-        table_id=t.id,
-        qr_nonce=t.qr_nonce,
+        tenant=table.tenant,
+        table_id=table.id,
+        qr_nonce=table.qr_nonce,
         digest=digest(token),
         expires=now() + 48 * 3600,
     )
@@ -82,11 +94,11 @@ def guest_menu(request: Request, v=Depends(guest), db=Depends(database)):
         "visit_id": v.id,
         "guide": {
             "enabled": enabled,
-            "gemini": bool(enabled and request.app.state.cfg.gemini_key),
+            "groq": bool(enabled and request.app.state.cfg.groq_key),
             "external": bool(
                 enabled
                 and (
-                    request.app.state.cfg.gemini_key
+                    request.app.state.cfg.groq_key
                     or (
                         request.app.state.cfg.ai_url
                         and request.app.state.cfg.ai_key
@@ -172,6 +184,7 @@ def assistant(data: Question, request: Request, v=Depends(guest), db=Depends(dat
         menu(db, v.tenant, public=True),
         data.avoid,
         data.confirmed,
+        context=data.context.model_dump() if data.context else None,
     )
 
 
@@ -180,26 +193,39 @@ async def voice_note(request: Request, v=Depends(guest), db=Depends(database)):
     entitlement(db, v.tenant, "assistant")
     request.app.state.limits.hit(request, "voice-note", 8)
     cfg = request.app.state.cfg
-    if not cfg.gemini_key:
+    if not cfg.groq_key:
         raise HTTPException(
-            503, "Voice notes need a Gemini key. Type or use keyboard dictation."
+            503, "Voice notes need a Groq key. Type or use keyboard dictation."
         )
     media_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-    if media_type not in gemini.AUDIO_TYPES:
+    if media_type not in groq.AUDIO_EXTENSIONS:
         raise HTTPException(
-            415, "Choose a WAV, MP3, M4A, AAC, OGG, FLAC or WebM audio note."
+            415, "Choose a WAV, MP3, MP4/M4A, OGG, FLAC or WebM recording."
         )
     clip = await request.body()
     if not clip:
         raise HTTPException(422, "The recording is empty.")
     try:
-        transcript = await run_in_threadpool(
-            gemini.transcribe, cfg, clip, gemini.AUDIO_TYPES[media_type]
-        )
-    except gemini.PROVIDER_ERRORS:
+        transcript = await run_in_threadpool(groq.transcribe, cfg, clip, media_type)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in {400, 413, 415, 422}:
+            raise HTTPException(
+                422,
+                "Groq could not read this recording. Try another WAV, MP3 or M4A file.",
+            ) from None
+        if exc.response.status_code == 429:
+            raise HTTPException(
+                429,
+                "Voice transcription is busy. Try again shortly or type your request.",
+            ) from None
         raise HTTPException(
             503,
-            "Gemini could not transcribe this note. Type your request or try again.",
+            "Voice transcription is unavailable. Type your request or use keyboard dictation.",
+        ) from None
+    except groq.PROVIDER_ERRORS:
+        raise HTTPException(
+            503,
+            "Groq could not transcribe this note. Type your request or try again.",
         ) from None
     if not transcript:
         raise HTTPException(
